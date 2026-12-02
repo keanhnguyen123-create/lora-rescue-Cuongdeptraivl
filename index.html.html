@@ -1,0 +1,346 @@
+<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Giám sát LoRa </title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;background:#f4f5f7}
+#banner{display:none;background:#d32f2f;color:#fff;padding:10px 14px;font-weight:600;text-align:center;animation:fl 1s infinite}
+#banner .drone{display:block;font-size:1.15em;margin-top:4px}
+@keyframes fl{50%{background:#7f0000}}
+#main{flex:1;display:flex;min-height:0}
+#map{flex:1}
+#side{width:300px;overflow:auto;padding:10px;background:#fff;border-left:1px solid #ddd}
+.card{border:1px solid #ddd;border-radius:8px;padding:10px;margin-bottom:10px;border-left-width:6px}
+.card.alarm{background:#ffebee;border-color:#d32f2f}
+.card h3{margin:0 0 6px;font-size:16px;display:flex;justify-content:space-between}
+.card small{display:block;color:#555;line-height:1.5}
+.badge{font-size:12px;padding:2px 8px;border-radius:10px;color:#fff;background:#2e7d32}
+.badge.sos{background:#d32f2f}.badge.lost{background:#757575}
+button{margin:6px 4px 0 0;padding:5px 9px;border:1px solid #888;border-radius:6px;background:#fafafa;cursor:pointer}
+button.on{background:#1976d2;color:#fff;border-color:#1976d2}
+button.red{background:#d32f2f;color:#fff;border-color:#d32f2f}
+#top{padding:8px;display:flex;gap:8px;align-items:center;background:#263238;color:#fff;font-size:14px;flex-wrap:wrap}
+#top button{margin:0}
+#conn{margin-left:auto}
+#demo{background:#fff8e1;color:#5d4037;padding:6px 10px;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #ffe082}
+#demo button{margin:0}
+.pin{width:30px;height:30px;border-radius:50%;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 0 4px #000}
+.pin.alarm{background:#d32f2f!important;animation:pl 1s infinite}
+@keyframes pl{0%{box-shadow:0 0 0 0 rgba(211,47,47,.9)}100%{box-shadow:0 0 0 22px rgba(211,47,47,0)}}
+.drone svg{filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+.drone .rot{transform-box:fill-box;transform-origin:center;animation:spin .12s linear infinite}
+.drone.idle .rot{animation:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+#dconf{display:none;background:#fff3e0;color:#4e342e;border-bottom:2px solid #ff9800;padding:10px 14px;font-weight:600;text-align:center}
+#dconf button{margin:6px 6px 0;padding:8px 16px;font-size:15px}
+button.go{background:#2e7d32;color:#fff;border-color:#2e7d32}
+.base{font-size:22px;text-shadow:0 0 3px #fff;line-height:1}
+#dcard select{padding:2px 4px}
+@media(max-width:700px){#main{flex-direction:column}#side{width:100%;height:42%;border-left:0}}
+</style></head><body>
+<div id="top"><b>📡 Giám sát LoRa</b>
+<button id="snd" onclick="enableSound()">🔔 Bật âm thanh cảnh báo</button>
+<span id="conn">...</span></div>
+<div id="demo"><b>CHẾ ĐỘ XEM HÀNH TRÌNH:</b>
+<button class="red" onclick="simSos(1)">Slave 1 bấm SOS</button>
+<button class="red" onclick="simSos(2)">Slave 2 bấm SOS</button>
+<button onclick="simSafe(1)">Slave 1 bấm AN TOÀN</button>
+<button onclick="simSafe(2)">Slave 2 bấm AN TOÀN</button></div>
+<div id="banner"><span id="bt"></span>
+<span class="drone">Tìm kiếm vị trí slave báo động</span></div>
+<div id="dconf"></div>
+<div id="main"><div id="map"></div><div id="side">
+<div class="card" id="dcard" style="border-left-color:#7b1fa2">
+<h3>🚁 Drone <span class="badge" id="dbadge" style="background:#7b1fa2">Đang đỗ</span></h3>
+<small id="dl1"></small><small id="dl2"></small>
+<small>Tốc độ mô phỏng: <select id="dspd"><option value="1">x1 (50 m/s)</option><option value="2">x2</option><option value="4">x4</option></select></small>
+<small style="color:#777">Kéo biểu tượng 🏠 trên bản đồ để đổi vị trí trạm drone.</small>
+</div>
+<div id="cards"></div></div></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* ================= GIẢ LẬP DỮ LIỆU (chỉ có trong file xem thử) =================
+   2 slave chạy dọc theo đường phố thật ở Hà Nội. Tuyến đường được lấy từ dịch vụ
+   định tuyến OSRM (cần Internet). Nếu OSRM không truy cập được thì chạy thẳng giữa các điểm mốc.
+   Khi nạp lên master, file index_html.h KHÔNG có đoạn này, web sẽ gọi /data thật. */
+const realFetch=window.fetch.bind(window);
+const WAYPOINTS={
+  // Slave 1: Nhà thờ Lớn -> Nhà hát Lớn -> Chợ Đồng Xuân -> quay lại
+  1:[[21.0287,105.8489],[21.0243,105.8575],[21.0383,105.8497],[21.0287,105.8489]],
+  // Slave 2: Văn Miếu -> Lăng Bác -> Chùa Trấn Quốc -> quay lại
+  2:[[21.0287,105.8355],[21.0368,105.8345],[21.0480,105.8363],[21.0287,105.8355]]
+};
+const STEP_M=30;               // mỗi lần cập nhật (2 giây) đi được 30 m
+const sim={1:{},2:{}};
+function hav(a,b){
+  const R=6371000,t=Math.PI/180,dLa=(b[0]-a[0])*t,dLo=(b[1]-a[1])*t;
+  const x=Math.sin(dLa/2)**2+Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dLo/2)**2;
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function buildRoute(id,pts){
+  const s=sim[id];s.route=pts;s.cum=[0];
+  for(let i=1;i<pts.length;i++)s.cum.push(s.cum[i-1]+hav(pts[i-1],pts[i]));
+  s.total=s.cum[s.cum.length-1]||1;
+}
+function posAt(s,d){
+  d=((d%s.total)+s.total)%s.total;
+  let i=1;while(i<s.cum.length-1&&s.cum[i]<d)i++;
+  const seg=(s.cum[i]-s.cum[i-1])||1,f=(d-s.cum[i-1])/seg;
+  const a=s.route[i-1],b=s.route[i];
+  return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];
+}
+function simStep(s){
+  s.d+=STEP_M;
+  const p=posAt(s,s.d);s.lat=p[0];s.lon=p[1];
+  s.trk.push([+p[0].toFixed(6),+p[1].toFixed(6)]);
+  if(s.trk.length>150)s.trk.shift();
+}
+async function loadRoute(id){
+  const w=WAYPOINTS[id];let pts=w;
+  try{
+    const q=w.map(p=>p[1]+','+p[0]).join(';');
+    const r=await realFetch('https://router.project-osrm.org/route/v1/driving/'+q+'?overview=full&geometries=geojson');
+    const j=await r.json();
+    pts=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);
+  }catch(e){console.warn('OSRM lỗi, chạy thẳng giữa các điểm mốc',e)}
+  buildRoute(id,pts);
+  const s=sim[id];s.d=0;s.trk=[];s.sos=false;s.ack=false;s.ok=false;
+  for(let i=0;i<25;i++)simStep(s);   // tạo sẵn ~25 điểm hành trình ban đầu
+}
+const simReady=Promise.all([loadRoute(1),loadRoute(2)]);
+function simSos(id){if(!sim[id].route)return;sim[id].sos=true;sim[id].ack=false}
+function simSafe(id){if(!sim[id].route)return;sim[id].sos=false;sim[id].ok=true;setTimeout(()=>sim[id].ok=false,10000)}
+const jsonRes=o=>({json:async()=>o});
+window.fetch=async(url,opt)=>{
+  if(typeof url==='string'&&url.startsWith('/data')){
+    await simReady;
+    return jsonRes({nodes:[1,2].map(id=>{const s=sim[id];simStep(s);
+      return {id,seen:true,fix:true,lat:s.lat,lon:s.lon,sats:7+id,sos:s.sos,alarm:s.sos&&!s.ack,
+        ok:s.ok,age:Math.floor(Math.random()*3)}})});
+  }
+  if(typeof url==='string'&&url.startsWith('/track')){
+    await simReady;const id=+url.split('id=')[1];return jsonRes({id,pts:sim[id].trk});
+  }
+  if(typeof url==='string'&&url.startsWith('/ack')){
+    const id=+url.split('id=')[1];sim[id].ack=true;return jsonRes({});
+  }
+  return realFetch(url,opt);
+};
+/* ================= HẾT PHẦN GIẢ LẬP ================= */
+
+const IDS=[1,2], COL={1:'#1976d2',2:'#ef6c00'};
+const map=L.map('map').setView([21.0310,105.8450],14);
+const street=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri'});
+const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri'});
+street.addTo(map);
+L.control.layers({'Bản đồ đường':street,'Vệ tinh':sat}).addTo(map);
+const $=id=>document.getElementById(id);
+const S={};
+IDS.forEach(id=>{S[id]={marker:null,line:L.polyline([],{color:COL[id],weight:4,opacity:.8}),pts:[],show:true,follow:false,d:null};S[id].line.addTo(map)});
+
+function icon(id,al){return L.divIcon({className:'',html:`<div class="pin ${al?'alarm':''}" style="background:${COL[id]}">${id}</div>`,iconSize:[30,30],iconAnchor:[15,15]})}
+
+// ---- Âm thanh ----
+let ctx=null,soundOn=false,lastSpeak=0,known=new Set();
+function enableSound(){
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
+  soundOn=true;$('snd').textContent='🔔 Âm thanh: BẬT';$('snd').className='on';
+  beep();
+}
+function beep(){
+  if(!soundOn||!ctx)return;
+  const o=ctx.createOscillator(),g=ctx.createGain();
+  o.type='square';o.frequency.value=900;g.gain.value=.15;
+  o.connect(g);g.connect(ctx.destination);o.start();o.stop(ctx.currentTime+.4);
+}
+function speak(t){
+  if(!soundOn||!window.speechSynthesis)return;
+  const u=new SpeechSynthesisUtterance(t);u.lang='vi-VN';
+  speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+
+// ---- Hành trình ----
+async function loadTrack(id){
+  try{const r=await fetch('/track?id='+id);const j=await r.json();
+    S[id].pts=j.pts;redraw(id)}catch(e){}
+}
+function redraw(id){S[id].line.setLatLngs(S[id].show?S[id].pts:[])}
+function clearTrack(id){S[id].pts=[];redraw(id)}
+function toggleTrack(id){S[id].show=!S[id].show;redraw(id);render()}
+function toggleFollow(id){
+  IDS.forEach(i=>S[i].follow=false);S[id].follow=true;
+  const d=S[id].d;if(d&&d.fix)map.setView([d.lat,d.lon],17);render()
+}
+function stopFollow(){IDS.forEach(i=>S[i].follow=false);render()}
+async function ack(id){await fetch('/ack?id='+id);poll()}
+
+// ---- Giao diện thẻ ----
+function render(){
+  $('cards').innerHTML=IDS.map(id=>{
+    const s=S[id],d=s.d||{};
+    let st='Chưa có tin',cls='lost';
+    if(d.seen){
+      if(d.age>30){st='Mất tín hiệu';cls='lost'}
+      else if(d.alarm){st='KHẨN CẤP';cls='sos'}
+      else if(d.sos){st='SOS (đã xử lý)';cls='sos'}
+      else {st='Bình thường';cls=''}
+    }
+    const pos=d.fix?`${d.lat.toFixed(6)}, ${d.lon.toFixed(6)}`:'Chưa có tọa độ GPS';
+    return `<div class="card ${d.alarm?'alarm':''}" style="border-left-color:${COL[id]}">
+      <h3>Slave ${id} <span class="badge ${cls}">${st}</span></h3>
+      <small>📍 ${pos}</small>
+      <small>🛰 ${d.sats||0} vệ tinh${d.rssi?' · 📶 '+d.rssi+' dBm':''}</small>
+      <small>⏱ Cập nhật cách đây: ${d.seen?d.age+' s':'-'}</small>
+      ${d.ok?'<small>✅ Slave vừa bấm nút AN TOÀN</small>':''}
+      <small>🛣 Hành trình: ${s.pts.length} điểm</small>
+      <button class="${s.show?'on':''}" onclick="toggleTrack(${id})">Hiện hành trình</button>
+      <button class="${s.follow?'on':''}" onclick="${s.follow?'stopFollow()':`toggleFollow(${id})`}">${s.follow?'Đang theo dõi':'Theo dõi'}</button>
+      <button onclick="clearTrack(${id})">Xóa đường đi</button>
+      ${d.alarm?droneBtns(id):''}
+      ${d.alarm?`<button class="red" onclick="ack(${id})">Đã xử lý / tắt chuông</button>`:''}
+    </div>`}).join('')+'<small style="color:#777">Bản đồ cần Internet để tải nền bản đồ.    Designed by Bảo Ngọc pro và Cường đại ca---</small>';
+}
+
+// ---- Cập nhật dữ liệu ----
+function update(nodes){
+  const alarms=[];
+  nodes.forEach(d=>{
+    const s=S[d.id];s.d=d;
+    if(d.fix){
+      const p=[d.lat,d.lon];
+      if(!s.marker){s.marker=L.marker(p,{icon:icon(d.id,d.alarm)}).addTo(map)}
+      else{s.marker.setLatLng(p);s.marker.setIcon(icon(d.id,d.alarm))}
+      s.marker.bindPopup(`<b>Slave ${d.id}</b><br>${d.lat.toFixed(6)}, ${d.lon.toFixed(6)}`);
+      const last=s.pts[s.pts.length-1];
+      if(!last||Math.abs(last[0]-d.lat)>4e-5||Math.abs(last[1]-d.lon)>4e-5){
+        s.pts.push(p);if(s.pts.length>500)s.pts.shift();redraw(d.id)}
+      if(s.follow)map.panTo(p);
+    }
+    if(d.alarm)alarms.push(d);
+  });
+  alarmList=alarms;
+  IDS.forEach(i=>{if(!alarms.some(a=>a.id===i)){delete droneOK[i];known.delete(i)}});
+  const b=$('banner');
+  if(alarms.length){
+    b.style.display='block';
+    $('bt').textContent='⚠ BÁO ĐỘNG KHẨN CẤP – Slave '+alarms.map(a=>a.id).join(', ');
+    const isNew=alarms.some(a=>!known.has(a.id));
+    alarms.forEach(a=>known.add(a.id));
+    if(isNew){
+      const a=alarms[0];if(a.fix){map.fitBounds([[HOME.lat,HOME.lon],[a.lat,a.lon]],{padding:[60,60],maxZoom:16});S[a.id].marker.openPopup()}
+      speak(alarmSpeech());lastSpeak=Date.now();
+    }else if(Date.now()-lastSpeak>20000){
+      speak(alarmSpeech());lastSpeak=Date.now();
+    }
+    beep();
+  }else{b.style.display='none';known.clear();if(window.speechSynthesis)speechSynthesis.cancel()}
+  render();renderConf();
+}
+
+async function poll(){
+  try{
+    const r=await fetch('/data',{cache:'no-store'});const j=await r.json();
+    $('conn').textContent='🟡 Đang xem hành trình';update(j.nodes);
+  }catch(e){$('conn').textContent='🔴 Mất kết nối master'}
+}
+// ---- Drone mô phỏng ----
+const HOME={lat:21.0310,lon:105.8450};      // vị trí trạm drone (kéo 🏠 để đổi)
+const DRONE_SPEED=50;                        // m/s ở x1
+const droneOK={};   // id -> true (cho bay) / false (từ chối) / undefined (chờ xác nhận)
+function setDrone(id,v){droneOK[id]=v;render();renderConf()}
+function droneBtns(id){
+  const v=droneOK[id];
+  if(v===true)return `<small>🚁 Đã cho phép drone bay</small><button onclick="setDrone(${id},false)">Hủy bay / gọi về</button>`;
+  if(v===false)return `<small>🚫 Đã từ chối bay drone</small><button class="go" onclick="setDrone(${id},true)">🚁 Cho drone bay</button>`;
+  return `<button class="go" onclick="setDrone(${id},true)">🚁 Cho drone bay</button><button onclick="setDrone(${id},false)">Không bay</button>`;
+}
+function alarmSpeech(){
+  return alarmList.some(a=>droneOK[a.id]===undefined)
+    ?'Có slave báo động. Xin xác nhận có cho drone bay hay không'
+    :'Drone đang tìm kiếm vị trí slave báo động';
+}
+function renderConf(){
+  const el=$('dconf'),p=alarmList.filter(a=>droneOK[a.id]===undefined);
+  if(!p.length){el.style.display='none';return}
+  const a=p[0];
+  el.style.display='block';
+  el.innerHTML=`🚁 Slave ${a.id} đang báo SOS${p.length>1?' (còn '+(p.length-1)+' slave chờ xác nhận)':''}. Có cho drone bay đến vị trí này không?<br>
+    <button class="go" onclick="setDrone(${a.id},true)">✅ Có, cho drone bay</button>
+    <button onclick="setDrone(${a.id},false)">❌ Không bay</button>`;
+}
+const D={lat:HOME.lat,lon:HOME.lon,state:'idle',target:null,ang:0,trail:[]};
+let alarmList=[],lastTs=0,lastInfo=0;
+function distM(a,b){
+  const R=6371000,t=Math.PI/180,dLa=(b[0]-a[0])*t,dLo=(b[1]-a[1])*t;
+  const x=Math.sin(dLa/2)**2+Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dLo/2)**2;
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function offsetM(lat,lon,r,ang){
+  return [lat+r*Math.sin(ang)/111320, lon+r*Math.cos(ang)/(111320*Math.cos(lat*Math.PI/180))];
+}
+const fmtD=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(2)+' km';
+const droneIcon=L.divIcon({className:'',iconSize:[44,44],iconAnchor:[22,22],html:
+ `<div class="drone idle" id="dr"><svg viewBox="0 0 44 44" width="44" height="44">
+  <g stroke="#37474f" stroke-width="3" stroke-linecap="round"><line x1="10" y1="10" x2="34" y2="34"/><line x1="34" y1="10" x2="10" y2="34"/></g>
+  <g fill="rgba(55,71,79,.55)">
+   <g class="rot"><ellipse cx="9" cy="9" rx="8" ry="2.4"/></g><g class="rot"><ellipse cx="35" cy="9" rx="8" ry="2.4"/></g>
+   <g class="rot"><ellipse cx="9" cy="35" rx="8" ry="2.4"/></g><g class="rot"><ellipse cx="35" cy="35" rx="8" ry="2.4"/></g>
+  </g>
+  <rect x="16" y="16" width="12" height="12" rx="3" fill="#7b1fa2" stroke="#fff" stroke-width="2"/>
+ </svg></div>`});
+const baseMk=L.marker([HOME.lat,HOME.lon],{draggable:true,title:'Trạm drone (kéo để đổi vị trí)',
+  icon:L.divIcon({className:'',html:'<div class="base">🏠</div>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(map);
+baseMk.on('dragend',()=>{const p=baseMk.getLatLng();HOME.lat=p.lat;HOME.lon=p.lng;
+  if(D.state==='idle'){D.lat=p.lat;D.lon=p.lng;D.marker.setLatLng(p)}});
+D.marker=L.marker([D.lat,D.lon],{icon:droneIcon,zIndexOffset:1000,interactive:false}).addTo(map);
+D.trailLine=L.polyline([],{color:'#7b1fa2',weight:3,opacity:.7,dashArray:'2 8'}).addTo(map);
+D.link=L.polyline([],{color:'#d32f2f',weight:2,opacity:.8,dashArray:'8 6'}).addTo(map);
+
+function droneFrame(ts){
+  const dt=lastTs?Math.min((ts-lastTs)/1000,.1):0;lastTs=ts;
+  const spd=DRONE_SPEED*(+$('dspd').value||1);
+  // chọn mục tiêu: giữ mục tiêu cũ nếu còn báo động, không thì lấy slave báo động đầu tiên
+  let t=D.target!=null?S[D.target].d:null;
+  if(!t||!t.alarm||!t.fix||droneOK[D.target]!==true){const n=alarmList.find(a=>a.fix&&droneOK[a.id]===true);D.target=n?n.id:null;t=n||null}
+  const prev=D.state;let want=null;
+  if(t){
+    const dd=distM([D.lat,D.lon],[t.lat,t.lon]);
+    D.state=(dd<30||(prev==='hover'&&dd<80))?'hover':'fly';
+    if(D.state==='hover'){D.ang+=dt*1.2;want=offsetM(t.lat,t.lon,25,D.ang)}
+    else want=[t.lat,t.lon];
+  }else if(D.state!=='idle'){D.state='return';want=[HOME.lat,HOME.lon]}
+  if(want){
+    const d=distM([D.lat,D.lon],want),step=spd*dt;
+    if(d<=step||d<.5){D.lat=want[0];D.lon=want[1]}
+    else{const f=step/d;D.lat+=(want[0]-D.lat)*f;D.lon+=(want[1]-D.lon)*f}
+    const lt=D.trail[D.trail.length-1];
+    if(!lt||distM(lt,[D.lat,D.lon])>8){D.trail.push([D.lat,D.lon]);if(D.trail.length>400)D.trail.shift()}
+    if(D.state==='return'&&distM([D.lat,D.lon],[HOME.lat,HOME.lon])<1){D.state='idle';D.trail=[]}
+  }
+  if(prev!=='hover'&&D.state==='hover')speak('Drone đã đến vị trí slave '+t.id);
+  D.marker.setLatLng([D.lat,D.lon]);
+  D.trailLine.setLatLngs(D.trail);
+  D.link.setLatLngs(t?[[D.lat,D.lon],[t.lat,t.lon]]:[]);
+  const el=$('dr');if(el)el.classList.toggle('idle',D.state==='idle');
+  if(ts-lastInfo>250){
+    lastInfo=ts;
+    const txt={idle:alarmList.some(a=>droneOK[a.id]===undefined)?'Chờ bạn xác nhận':'Đang đỗ tại trạm',fly:'Đang bay tới Slave '+D.target,hover:'Đã tới – bay vòng Slave '+D.target,return:'Đang quay về trạm'}[D.state];
+    $('dbadge').textContent=txt;
+    $('dbadge').style.background=D.state==='idle'?'#757575':(D.state==='return'?'#1976d2':'#d32f2f');
+    if(t){
+      const dd=distM([D.lat,D.lon],[t.lat,t.lon]);
+      $('dl1').textContent='🎯 Cách Slave '+t.id+': '+fmtD(dd);
+      $('dl2').textContent=D.state==='hover'?'✅ Drone đang giám sát vị trí báo động':'⏱ Dự kiến tới sau ~'+Math.ceil(Math.max(dd-30,0)/spd)+' s';
+    }else{
+      $('dl1').textContent='🏠 Trạm: '+HOME.lat.toFixed(5)+', '+HOME.lon.toFixed(5);
+      $('dl2').textContent=D.state==='return'?'⏱ Còn '+fmtD(distM([D.lat,D.lon],[HOME.lat,HOME.lon])):(alarmList.some(a=>droneOK[a.id]===undefined)?'⚠ Chờ bạn xác nhận cho bay':alarmList.length?'🚫 Không có lệnh bay':'Sẵn sàng cất cánh khi có SOS');
+    }
+  }
+  requestAnimationFrame(droneFrame);
+}
+requestAnimationFrame(droneFrame);
+
+render();IDS.forEach(loadTrack);poll();setInterval(poll,2000);
+</script></body></html>
